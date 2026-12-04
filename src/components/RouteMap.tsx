@@ -11,9 +11,10 @@ type Props = {
   activeIndex: number;
   position: { lat: number; lon: number; heading: number | null } | null;
   follow: boolean;
+  clean?: boolean;
 };
 
-export default function RouteMap({ stops, line, activeIndex, position, follow }: Props) {
+export default function RouteMap({ stops, line, activeIndex, position, follow, clean = false }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const layers = useRef<L.LayerGroup | null>(null);
@@ -26,6 +27,7 @@ export default function RouteMap({ stops, line, activeIndex, position, follow }:
   const [bearing, setBearing] = useState(0);
   const last = useRef<{ lat: number; lon: number } | null>(null);
   const bearingRef = useRef(0);
+  const rotate = headingUp && follow && tracking;
 
   useEffect(() => {
     if (!el.current || map.current) return;
@@ -63,6 +65,7 @@ export default function RouteMap({ stops, line, activeIndex, position, follow }:
       opacity: 1,
     }).addTo(g);
     stops.forEach((s, i) => {
+      if (clean && (i < activeIndex || i > activeIndex + 6)) return;
       L.circleMarker([s.lat, s.lon], {
         radius: i === activeIndex ? 9 : 3,
         color: surface,
@@ -76,7 +79,7 @@ export default function RouteMap({ stops, line, activeIndex, position, follow }:
     bounds.current = pl.getBounds();
     if (!follow) m.fitBounds(pl.getBounds(), { paddingTopLeft: [30, 150], paddingBottomRight: [70, 230] });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stops, line, activeIndex]);
+  }, [stops, line, activeIndex, clean]);
 
   useEffect(() => {
     const m = map.current;
@@ -106,25 +109,33 @@ export default function RouteMap({ stops, line, activeIndex, position, follow }:
     }
     const arrow = me.current.getElement()?.querySelector('svg');
     if (arrow) arrow.style.transform = `rotate(${bearingRef.current}deg)`;
-    if (follow && trackingRef.current) m.setView([position.lat, position.lon], Math.max(m.getZoom(), 17));
-  }, [position, follow, tracking]);
+    if (follow && trackingRef.current) {
+      // Keep the bus low on screen so more road ahead is visible.
+      const z = Math.max(m.getZoom(), 17);
+      const h = rotate ? bearingRef.current : 0;
+      const mpp = 156543.03 * Math.cos(position.lat * Math.PI / 180) / 2 ** z;
+      const ahead = (el.current?.parentElement?.clientHeight ?? 700) * 0.22 * mpp;
+      const dLat = ahead * Math.cos(h * Math.PI / 180) / 111320;
+      const dLon = ahead * Math.sin(h * Math.PI / 180) / (111320 * Math.cos(position.lat * Math.PI / 180));
+      m.setView([position.lat + dLat, position.lon + dLon], z, { animate: true, duration: 0.9, easeLinearity: 1 } as L.ZoomPanOptions);
+    }
+  }, [position, follow, tracking, rotate]);
 
   useEffect(() => { if (follow) setTracking(true); }, [follow]);
 
-  const rotate = headingUp && follow && tracking;
   useEffect(() => { const t = setTimeout(() => map.current?.invalidateSize(), 50); return () => clearTimeout(t); }, [rotate]);
 
   return <div className="navigation-map relative h-full w-full overflow-hidden">
     <div ref={el} className="absolute"
       style={rotate
-        ? { width: '150vmax', height: '150vmax', left: '50%', top: '50%', transform: `translate(-50%, -50%) rotate(${-bearing}deg)`, transition: 'transform 0.6s linear' }
+        ? { width: '150vmax', height: '150vmax', left: '50%', top: '50%', transform: `translate(-50%, -50%) rotate(${-bearing}deg)`, transition: 'transform 0.9s linear' }
         : { inset: 0 }} />
-    <div className="absolute right-3 top-1/2 z-[450] flex -translate-y-1/2 flex-col gap-2 sm:right-5">
+    {(!clean || !tracking) && <div className="absolute right-3 top-1/2 z-[450] flex -translate-y-1/2 flex-col gap-2 sm:right-5">
       <Button variant="outline" size="icon" className="map-control navigation-shadow h-11 w-11 rounded-xl" aria-label="Aumentar mapa" title="Aumentar mapa" onClick={() => map.current?.zoomIn()}><Plus /></Button>
       <Button variant="outline" size="icon" className="map-control navigation-shadow h-11 w-11 rounded-xl" aria-label="Diminuir mapa" title="Diminuir mapa" onClick={() => map.current?.zoomOut()}><Minus /></Button>
       <Button variant="outline" size="icon" className="map-control navigation-shadow h-11 w-11 rounded-xl" aria-label="Ver percurso inteiro" title="Ver percurso inteiro" onClick={() => { setTracking(false); if (bounds.current) map.current?.fitBounds(bounds.current, { paddingTopLeft: [30, 150], paddingBottomRight: [70, 230] }); }}><Maximize /></Button>
       <Button variant="outline" size="icon" className="map-control navigation-shadow h-11 w-11 rounded-xl" aria-label={headingUp ? 'Mapa virando com o ônibus' : 'Norte para cima'} title={headingUp ? 'Mapa virando com o ônibus (toque para norte para cima)' : 'Norte para cima (toque para virar com o ônibus)'} aria-pressed={headingUp} onClick={() => setHeadingUp((v) => !v)}><Compass style={{ transform: `rotate(${rotate ? -bearing - 45 : -45}deg)`, transition: 'transform 0.6s linear' }} /></Button>
       <Button variant="outline" size="icon" className="map-control navigation-shadow h-11 w-11 rounded-xl border-primary/50 text-primary" aria-label="Centralizar localização" title="Centralizar localização" disabled={!position} onClick={() => setTracking(true)}><LocateFixed /></Button>
-    </div>
+    </div>}
   </div>;
 }

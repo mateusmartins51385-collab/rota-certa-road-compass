@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { ClientOnly } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRightLeft, BusFront, FileText, LocateFixed, MapPin, Navigation, Route as RouteIcon, Satellite, ShieldCheck, Volume2, VolumeX } from "lucide-react";
+import { ArrowLeft, ArrowRightLeft, ArrowUp, RotateCw, Undo2, BusFront, FileText, LocateFixed, MapPin, Navigation, Route as RouteIcon, Satellite, ShieldCheck, Volume2, VolumeX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   distanceMeters,
@@ -15,6 +15,7 @@ import { buildRoute, type RouteResult } from "@/lib/routing";
 import { LineSearch } from '@/components/LineSearch';
 import { InstallApp } from '@/components/InstallApp';
 import { directionName, officialRoute } from '@/lib/transit';
+import { detectManeuvers, maneuverText, progressOn, resample, type Maneuver } from '@/lib/maneuvers';
 
 const RouteMap = lazy(() => import("@/components/RouteMap"));
 
@@ -227,6 +228,14 @@ function Index() {
   );
 }
 
+function ManeuverIcon({ m, small }: { m: Maneuver; small?: boolean }) {
+  const c = small ? "h-5 w-5" : "h-9 w-9";
+  if (m.type === "roundabout") return <RotateCw className={c} style={m.side === "left" ? { transform: "scaleX(-1)" } : undefined} />;
+  if (m.type === "uturn") return <Undo2 className={c} style={{ transform: m.side === "right" ? "scaleX(-1) rotate(90deg)" : "rotate(90deg)" }} />;
+  const deg = m.type === "slight" ? 40 : m.type === "sharp" ? 135 : 90;
+  return <ArrowUp className={c} style={{ transform: `rotate(${m.side === "right" ? deg : -deg}deg)` }} />;
+}
+
 function Navigator({
   itinerary,
   dir,
@@ -310,6 +319,37 @@ function Navigator({
     }
   }, [pos]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const track = useMemo(() => (route ? resample(route.line, 10) : null), [route]);
+  const maneuvers = useMemo(() => (route ? detectManeuvers(route.line) : []), [route]);
+  const progHint = useRef(0);
+  const along = useMemo(() => {
+    if (!pos || !track || !track.pts.length) return null;
+    const r = progressOn(track, pos, progHint.current);
+    progHint.current = r.index;
+    return r.along;
+  }, [pos, track]);
+  const upcoming = useMemo(() => {
+    if (along === null) return maneuvers.slice(0, 2);
+    return maneuvers.filter((m) => m.at > along + 5).slice(0, 2);
+  }, [maneuvers, along]);
+  const nextMan = upcoming[0];
+  const distMan = nextMan && along !== null ? nextMan.at - along : null;
+  const announced = useRef<Record<string, true>>({});
+  useEffect(() => { announced.current = {}; progHint.current = 0; }, [route]);
+  useEffect(() => {
+    if (!nextMan || distMan === null || !voiceRef.current) return;
+    const key = `${nextMan.at}`;
+    const t = maneuverText(nextMan);
+    if (distMan <= 70 && !announced.current[key + "n"]) {
+      announced.current[key + "n"] = true; announced.current[key + "f"] = true;
+      const then = upcoming[1] && upcoming[1].at - nextMan.at < 120 ? `, depois ${maneuverText(upcoming[1]).toLowerCase()}` : "";
+      speak(`${t} agora${then}`);
+    } else if (distMan <= 320 && distMan > 150 && !announced.current[key + "f"]) {
+      announced.current[key + "f"] = true;
+      speak(`Em ${Math.round(distMan / 50) * 50} metros, ${t.toLowerCase()}`);
+    }
+  }, [distMan, nextMan]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const offRoute = useMemo(() => (pos && route ? distToLine(pos, route.line) > 80 : false), [pos, route]);
   const prevOff = useRef(false);
   useEffect(() => {
@@ -351,31 +391,42 @@ function Navigator({
       <div className="absolute inset-0">
         <ClientOnly fallback={<div className="h-full bg-muted" />}>
           <Suspense fallback={<div className="h-full bg-muted" />}>
-            <RouteMap stops={stops} line={route?.line ?? []} activeIndex={active} position={pos} follow={gps && !!pos} />
+            <RouteMap clean={gps} stops={stops} line={route?.line ?? []} activeIndex={active} position={pos} follow={gps && !!pos} />
           </Suspense>
         </ClientOnly>
       </div>
 
       <div className="navigation-top pointer-events-none absolute inset-x-0 top-0 z-[600] space-y-2 px-3">
         <div className="navigation-shadow pointer-events-auto overflow-hidden rounded-2xl bg-navigation-panel text-navigation-panel-foreground">
-          <div className="flex items-center gap-3 p-3">
-            <span className="grid h-14 w-14 shrink-0 place-items-center rounded-xl bg-navigation-accent text-navigation-accent-foreground">
-              {finished ? <MapPin className="h-8 w-8" /> : <Navigation className="h-8 w-8" />}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-3xl font-black leading-none">
-                {finished ? "Fim" : distNext !== null ? fmt(distNext) : `Parada ${active + 1}`}
+          {nextMan && !finished && (
+            <div className="flex items-center gap-3 border-b border-navigation-panel-foreground/15 p-3">
+              <span className="grid h-14 w-14 shrink-0 place-items-center rounded-xl bg-navigation-accent text-navigation-accent-foreground">
+                <ManeuverIcon m={nextMan} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-3xl font-black leading-none">{distMan !== null ? fmt(Math.max(0, distMan)) : "—"}</div>
+                <div className="mt-1 truncate text-base font-bold leading-tight">{maneuverText(nextMan)}</div>
               </div>
-              <div className="mt-1 line-clamp-2 text-base font-semibold leading-tight">
-                {finished ? "Itinerário concluído" : shortName(next.name)}
-              </div>
-            </div>
-          </div>
-          {!finished && after && (
-            <div className="border-t border-navigation-panel-foreground/15 px-3 py-1.5 text-xs opacity-80 truncate">
-              Depois: {shortName(after.name)}
+              {upcoming[1] && (
+                <div className="flex shrink-0 flex-col items-center text-[10px] font-semibold opacity-75">
+                  <span className="grid h-8 w-8 place-items-center rounded-lg bg-navigation-panel-foreground/10"><ManeuverIcon m={upcoming[1]} small /></span>
+                  depois
+                </div>
+              )}
             </div>
           )}
+          <div className="flex items-center gap-3 px-3 py-2">
+            <MapPin className="h-5 w-5 shrink-0 text-navigation-accent" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-semibold leading-tight">
+                {finished ? "Itinerário concluído" : shortName(next.name)}
+              </div>
+              {!finished && after && <div className="truncate text-xs opacity-70">Depois: {shortName(after.name)}</div>}
+            </div>
+            <div className="shrink-0 text-right text-base font-black">
+              {finished ? "Fim" : distNext !== null ? fmt(distNext) : `#${active + 1}`}
+            </div>
+          </div>
         </div>
         {offRoute && (
           <div className="navigation-shadow rounded-xl bg-destructive p-3 text-center font-bold text-destructive-foreground">
@@ -387,6 +438,19 @@ function Navigator({
         )}
       </div>
 
+      {gps && !finished ? (
+        <div className="navigation-bottom absolute inset-x-0 bottom-0 z-[600] px-3">
+          <div className="navigation-shadow flex items-center gap-2 rounded-full bg-navigation-surface/90 p-1.5 text-navigation-foreground backdrop-blur">
+            <div className="min-w-0 flex-1 truncate px-3 text-sm font-bold">
+              {active + 1} de {stops.length}{route && <span className="font-semibold opacity-60"> · {fmt(route.distance)}</span>}
+            </div>
+            <Button variant="ghost" size="icon" className="h-11 w-11 rounded-full" onClick={() => setVoice((v) => !v)} aria-label="Voz">
+              {voice ? <Volume2 /> : <VolumeX />}
+            </Button>
+            <Button variant="secondary" className="h-11 rounded-full px-4 font-bold" onClick={toggleGps}>Parar</Button>
+          </div>
+        </div>
+      ) : (
       <div className="navigation-bottom absolute inset-x-0 bottom-0 z-[600] px-3">
         <div className="navigation-shadow rounded-3xl bg-navigation-surface p-3 text-navigation-foreground">
           <div className="flex items-center gap-2">
@@ -434,6 +498,7 @@ function Navigator({
           )}
         </div>
       </div>
+      )}
     </main>
   );
 }
