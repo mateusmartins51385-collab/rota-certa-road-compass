@@ -117,7 +117,10 @@ export default function RouteMap({ stops, line, activeIndex, position, follow, c
       const ahead = (el.current?.parentElement?.clientHeight ?? 700) * 0.22 * mpp;
       const dLat = ahead * Math.cos(h * Math.PI / 180) / 111320;
       const dLon = ahead * Math.sin(h * Math.PI / 180) / (111320 * Math.cos(position.lat * Math.PI / 180));
-      m.setView([position.lat + dLat, position.lon + dLon], z, { animate: true, duration: 0.9, easeLinearity: 1 } as L.ZoomPanOptions);
+      const center: L.LatLngExpression = [position.lat + dLat, position.lon + dLon];
+      const animate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (m.getZoom() !== z) m.setView(center, z, { animate: false });
+      else m.panTo(center, { animate, duration: 0.9, easeLinearity: 0.5 });
     }
   }, [position, follow, tracking, rotate]);
 
@@ -128,7 +131,7 @@ export default function RouteMap({ stops, line, activeIndex, position, follow, c
   return <div className="navigation-map relative h-full w-full overflow-hidden">
     <div ref={el} className="absolute"
       style={rotate
-        ? { width: '150vmax', height: '150vmax', left: '50%', top: '50%', transform: `translate(-50%, -50%) rotate(${-bearing}deg)`, transition: 'transform 0.9s linear' }
+        ? { width: '150vmax', height: '150vmax', left: '50%', top: '50%', transform: `translate(-50%, -50%) rotate(${-bearing}deg)`, transition: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : 'transform 0.9s linear' }
         : { inset: 0 }} />
     {(!clean || !tracking) && <div className="absolute right-3 top-1/2 z-[450] flex -translate-y-1/2 flex-col gap-2 sm:right-5">
       <Button variant="outline" size="icon" className="map-control navigation-shadow h-11 w-11 rounded-xl" aria-label="Aumentar mapa" title="Aumentar mapa" onClick={() => map.current?.zoomIn()}><Plus /></Button>

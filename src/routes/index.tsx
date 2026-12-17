@@ -15,7 +15,7 @@ import { buildRoute, type RouteResult } from "@/lib/routing";
 import { LineSearch } from '@/components/LineSearch';
 import { InstallApp } from '@/components/InstallApp';
 import { directionName, officialRoute } from '@/lib/transit';
-import { detectManeuvers, maneuverText, progressOn, resample, type Maneuver } from '@/lib/maneuvers';
+import { detectManeuvers, maneuverCue, maneuverText, progressOn, resample, type Maneuver } from '@/lib/maneuvers';
 
 const RouteMap = lazy(() => import("@/components/RouteMap"));
 
@@ -254,8 +254,9 @@ function Navigator({
   const [active, setActive] = useState(0);
   const [pos, setPos] = useState<{ lat: number; lon: number; heading: number | null } | null>(null);
   const [gps, setGps] = useState(false);
-  const [voice, setVoice] = useState(false);
+  const [voice, setVoice] = useState(true);
   const watch = useRef<number | null>(null);
+  const lastManeuverSpoken = useRef(0);
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
 
@@ -302,26 +303,31 @@ function Navigator({
 
   useEffect(() => () => {
     if (watch.current !== null) navigator.geolocation.clearWatch(watch.current);
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
   }, []);
 
   // Advance through stops as the bus passes them (also skips stops passed without stopping).
   useEffect(() => {
-    if (!pos) return;
+    if (!gps || !pos) return;
     let next = active;
     for (let i = active; i < Math.min(stops.length, active + 4); i++) {
       if (distanceMeters(pos, stops[i]!) < 45) next = i + 1;
     }
     if (next !== active) {
       setActive(next);
-      if (voiceRef.current) {
-        speak(next >= stops.length ? "Fim do itinerário." : `Próxima parada: ${shortName(stops[next]!.name)}`);
-      }
+      const following = stops[next];
+      if (voiceRef.current && following) {
+        // Do not interrupt an upcoming turn with a stop announcement.
+        setTimeout(() => {
+          if (Date.now() - lastManeuverSpoken.current > 4000 && "speechSynthesis" in window && !speechSynthesis.speaking && voiceRef.current) speak(`Próxima parada: ${shortName(following.name)}`);
+        }, 0);
+      } else if (voiceRef.current && next >= stops.length) speak("Fim do itinerário.");
     }
   }, [pos]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const track = useMemo(() => (route ? resample(route.line, 10) : null), [route]);
   const maneuvers = useMemo(() => (route ? detectManeuvers(route.line) : []), [route]);
-  const progHint = useRef(0);
+  const progHint = useRef<number | undefined>(undefined);
   const along = useMemo(() => {
     if (!pos || !track || !track.pts.length) return null;
     const r = progressOn(track, pos, progHint.current);
@@ -330,50 +336,63 @@ function Navigator({
   }, [pos, track]);
   const upcoming = useMemo(() => {
     if (along === null) return maneuvers.slice(0, 2);
-    return maneuvers.filter((m) => m.at > along + 5).slice(0, 2);
+    return maneuvers.filter((m) => m.at >= along - 10).slice(0, 2);
   }, [maneuvers, along]);
   const nextMan = upcoming[0];
   const distMan = nextMan && along !== null ? nextMan.at - along : null;
   const announced = useRef<Record<string, true>>({});
-  useEffect(() => { announced.current = {}; progHint.current = 0; }, [route]);
-  useEffect(() => {
-    if (!nextMan || distMan === null || !voiceRef.current) return;
-    const key = `${nextMan.at}`;
-    const t = maneuverText(nextMan);
-    if (distMan <= 70 && !announced.current[key + "n"]) {
-      announced.current[key + "n"] = true; announced.current[key + "f"] = true;
-      const then = upcoming[1] && upcoming[1].at - nextMan.at < 120 ? `, depois ${maneuverText(upcoming[1]).toLowerCase()}` : "";
-      speak(`${t} agora${then}`);
-    } else if (distMan <= 320 && distMan > 150 && !announced.current[key + "f"]) {
-      announced.current[key + "f"] = true;
-      speak(`Em ${Math.round(distMan / 50) * 50} metros, ${t.toLowerCase()}`);
-    }
-  }, [distMan, nextMan]); // eslint-disable-line react-hooks/exhaustive-deps
-
+  useEffect(() => { announced.current = {}; progHint.current = undefined; }, [route]);
   const offRoute = useMemo(() => (pos && route ? distToLine(pos, route.line) > 80 : false), [pos, route]);
+  useEffect(() => {
+    if (!gps || offRoute || active >= stops.length || !nextMan || distMan === null || !voice) return;
+    const key = `${nextMan.at}`;
+    const cue = maneuverCue(distMan, !!announced.current[key + "f"], !!announced.current[key + "n"]);
+    if (!cue) return;
+    lastManeuverSpoken.current = Date.now();
+    announced.current[key + "f"] = true;
+    if (cue === "near") announced.current[key + "n"] = true;
+    const instruction = maneuverText(nextMan);
+    const then = cue === "near" && upcoming[1] && upcoming[1].at - nextMan.at < 120
+      ? `, depois ${maneuverText(upcoming[1]).toLowerCase()}` : "";
+    speak(distMan <= 15 ? `${instruction} agora${then}` : `Em ${Math.max(20, Math.round(distMan / (cue === "far" ? 50 : 10)) * (cue === "far" ? 50 : 10))} metros, ${instruction.toLowerCase()}${then}`);
+  }, [gps, offRoute, active, stops.length, distMan, nextMan, upcoming, voice]);
   const prevOff = useRef(false);
   useEffect(() => {
-    if (offRoute && !prevOff.current && voiceRef.current) speak("Atenção, você saiu do percurso da linha.");
+    if (gps && offRoute && !prevOff.current && voiceRef.current) speak("Atenção, você saiu do percurso da linha.");
     prevOff.current = offRoute;
-  }, [offRoute]);
+  }, [offRoute, gps]);
+
+  function toggleVoice() {
+    if (voice && "speechSynthesis" in window) speechSynthesis.cancel();
+    else speak("Avisos de voz ativados.");
+    setVoice((v) => !v);
+  }
 
   function toggleGps() {
     if (gps) {
       if (watch.current !== null) navigator.geolocation.clearWatch(watch.current);
       watch.current = null;
       setGps(false);
+      if ("speechSynthesis" in window) speechSynthesis.cancel();
       return;
     }
     if (!("geolocation" in navigator)) return setStatus("Este aparelho não tem GPS disponível.");
+    if (voice) speak("GPS iniciado. Siga o percurso da linha.");
     setGps(true);
     watch.current = navigator.geolocation.watchPosition(
       (p) => {
         setPos({ lat: p.coords.latitude, lon: p.coords.longitude, heading: p.coords.heading });
         setStatus("");
       },
-      () => {
+      (error) => {
+        if (error.code !== 1) {
+          setStatus("Aguardando sinal do GPS…");
+          return;
+        }
         setStatus("Permita o acesso à localização para usar o GPS.");
         setGps(false);
+        if (watch.current !== null) navigator.geolocation.clearWatch(watch.current);
+        watch.current = null;
       },
       { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 },
     );
@@ -405,7 +424,7 @@ function Navigator({
               </span>
               <div className="min-w-0 flex-1">
                 <div className="text-3xl font-black leading-none">{distMan !== null ? fmt(Math.max(0, distMan)) : "—"}</div>
-                <div className="mt-1 truncate text-base font-bold leading-tight">{maneuverText(nextMan)}</div>
+                <div className="mt-1 line-clamp-2 text-base font-bold leading-tight">{maneuverText(nextMan)}</div>
               </div>
               {upcoming[1] && (
                 <div className="flex shrink-0 flex-col items-center text-[10px] font-semibold opacity-75">
@@ -444,7 +463,7 @@ function Navigator({
             <div className="min-w-0 flex-1 truncate px-3 text-sm font-bold">
               {active + 1} de {stops.length}{route && <span className="font-semibold opacity-60"> · {fmt(route.distance)}</span>}
             </div>
-            <Button variant="ghost" size="icon" className="h-11 w-11 rounded-full" onClick={() => setVoice((v) => !v)} aria-label="Voz">
+            <Button variant="ghost" size="icon" className="h-11 w-11 rounded-full" onClick={toggleVoice} aria-label="Voz" aria-pressed={voice}>
               {voice ? <Volume2 /> : <VolumeX />}
             </Button>
             <Button variant="secondary" className="h-11 rounded-full px-4 font-bold" onClick={toggleGps}>Parar</Button>
@@ -466,7 +485,7 @@ function Navigator({
                 {directionName(direction.kind, dir)} · {direction.label}
               </div>
             </div>
-            <Button variant="ghost" size="icon" className="h-12 w-12 shrink-0 rounded-full" onClick={() => setVoice((v) => !v)} aria-label="Voz">
+            <Button variant="ghost" size="icon" className="h-12 w-12 shrink-0 rounded-full" onClick={toggleVoice} aria-label="Voz" aria-pressed={voice}>
               {voice ? <Volume2 /> : <VolumeX />}
             </Button>
           </div>
@@ -488,12 +507,12 @@ function Navigator({
           </div>
           {!finished && (
             <div className="mt-2 flex justify-between px-2 text-sm">
-              <button className="opacity-70 underline disabled:opacity-30" disabled={active === 0} onClick={() => setActive((a) => Math.max(0, a - 1))}>
+              <Button variant="ghost" size="sm" className="opacity-70 disabled:opacity-30" disabled={active === 0} onClick={() => setActive((a) => Math.max(0, a - 1))}>
                 Parada anterior
-              </button>
-              <button className="opacity-70 underline" onClick={() => setActive((a) => a + 1)}>
+              </Button>
+              <Button variant="ghost" size="sm" className="opacity-70" onClick={() => setActive((a) => a + 1)}>
                 Pular parada
-              </button>
+              </Button>
             </div>
           )}
         </div>

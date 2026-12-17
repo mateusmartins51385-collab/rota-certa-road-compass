@@ -31,3 +31,4 @@ use the editor.
 
 - PDF routes use listed stop coordinates in order with detour rejection; official GTFS imports use the supplied shape verbatim, never a road-router reconstruction, to preserve source geometry.
 - Line search is a public read-only server function over the bundled official GTFS catalog; per-line JSON assets contain ordered stops and shapes. Refresh with scripts/import-transit.py using fresh official archives before data expires; never fabricate unsupported municipal coverage.
+- Maneuver hints analyze a separate sampled copy of the official shape; render the original shape unchanged, gate speech on active GPS/on-route state, and never infer roundabouts or exit numbers from curvature alone because loops are ambiguous.
